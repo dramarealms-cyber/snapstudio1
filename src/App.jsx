@@ -34,8 +34,8 @@ const getEnvVar = (key, fallback = '') => {
 };
 
 const PAYMENT_CONFIG = {
-  ORGANIZATION_ID: cad194ad-dc1e-4827-971f-66c9c0a81c3e,
-  PRODUCT_ID: b8c08fc3-46f3-4260-acab-0ecfc38614f3, 
+  ORGANIZATION_ID: getEnvVar('VITE_POLAR_ORG_ID', ''),
+  PRODUCT_ID: getEnvVar('VITE_POLAR_PRODUCT_ID', ''),
   CHECKOUT_URL: getEnvVar('VITE_POLAR_CHECKOUT_URL', 'https://buy.polar.sh/'),
   STORAGE_KEY: 'snapstudio_polar_license_v1',
   CACHE_TTL_MS: 72 * 60 * 60 * 1000, // Re-validate once every 72 hours
