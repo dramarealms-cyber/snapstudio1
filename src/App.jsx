@@ -23,9 +23,16 @@ import {
 // ============================================================================
 const getEnvVar = (key, fallback = '') => {
   try {
+    if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env[key]) {
+      return String(import.meta.env[key]).trim();
+    }
+  } catch {
+    // Ignore import.meta access errors in restricted runtimes
+  }
+  try {
     // eslint-disable-next-line no-undef
     if (typeof process !== 'undefined' && process.env && process.env[key]) {
-      return process.env[key];
+      return String(process.env[key]).trim();
     }
   } catch {
     // Ignore environment lookup errors in browser sandboxes
@@ -104,6 +111,17 @@ const ASPECT_RATIOS = [
 ];
 
 /**
+ * Safely parses JSON from a fetch response without throwing on empty or non-JSON bodies
+ */
+async function parseJsonSafe(res) {
+  try {
+    return await res.json();
+  } catch {
+    return {};
+  }
+}
+
+/**
  * Generates a realistic SaaS analytics dashboard SVG data URI so users can
  * immediately test mockups, gradients, frames, and PNG export without a file.
  */
@@ -165,7 +183,7 @@ function createSampleDashboardDataUri() {
  * Helper to draw a rounded rectangle path on a 2D canvas context
  */
 function drawRoundedRectPath(ctx, x, y, width, height, radius) {
-  const r = Math.min(radius, width / 2, height / 2);
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
   ctx.beginPath();
   ctx.moveTo(x + r, y);
   ctx.lineTo(x + width - r, y);
@@ -197,8 +215,17 @@ async function renderMockupToPngDataUrl({
   const img = await new Promise((resolve, reject) => {
     const el = new Image();
     el.crossOrigin = 'anonymous';
-    el.onload = () => resolve(el);
-    el.onerror = reject;
+    const timeoutId = window.setTimeout(() => {
+      reject(new Error('Image load timeout'));
+    }, 10000);
+    el.onload = () => {
+      window.clearTimeout(timeoutId);
+      resolve(el);
+    };
+    el.onerror = (err) => {
+      window.clearTimeout(timeoutId);
+      reject(err || new Error('Failed to load image'));
+    };
     el.src = imageSrc;
   });
 
@@ -206,19 +233,19 @@ async function renderMockupToPngDataUrl({
   const rawW = img.naturalWidth || 920;
   const rawH = img.naturalHeight || 560;
   const fitRatio = Math.min(1, maxBaseDim / Math.max(rawW, rawH));
-  const imgW = Math.round(rawW * fitRatio);
-  const imgH = Math.round(rawH * fitRatio);
+  const baseImgW = Math.max(1, Math.round(rawW * fitRatio));
+  const baseImgH = Math.max(1, Math.round(rawH * fitRatio));
 
   const titleBarH = frameStyle === 'none' ? 0 : 32;
-  const cardW = imgW;
-  const cardH = imgH + titleBarH;
+  let cardW = baseImgW;
+  let cardH = baseImgH + titleBarH;
 
   let canvasW = cardW + padding * 2;
   let canvasH = cardH + padding * 2;
 
   if (aspectRatio && aspectRatio !== 'auto') {
     const [rw, rh] = aspectRatio.split('/').map((n) => Number(n.trim()));
-    if (rw && rh) {
+    if (rw > 0 && rh > 0) {
       const targetRatio = rw / rh;
       const currentRatio = canvasW / canvasH;
       if (currentRatio < targetRatio) {
@@ -226,14 +253,26 @@ async function renderMockupToPngDataUrl({
       } else {
         canvasH = Math.round(canvasW / targetRatio);
       }
+
+      const maxInnerW = Math.max(80, canvasW - padding * 2);
+      const maxInnerH = Math.max(80, canvasH - padding * 2);
+      const cardScale = Math.min(1, maxInnerW / cardW, maxInnerH / cardH);
+      cardW = Math.max(40, Math.round(cardW * cardScale));
+      cardH = Math.max(40, Math.round(cardH * cardScale));
     }
   }
 
+  const imgW = cardW;
+  const imgH = Math.max(1, cardH - titleBarH);
+
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(canvasW * scale);
-  canvas.height = Math.round(canvasH * scale);
+  canvas.width = Math.max(1, Math.round(canvasW * scale));
+  canvas.height = Math.max(1, Math.round(canvasH * scale));
 
   const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('2D canvas context unavailable');
+  }
   ctx.scale(scale, scale);
 
   // 1. Paint background gradient
@@ -316,8 +355,8 @@ async function renderMockupToPngDataUrl({
     const textMetrics = ctx.measureText(text);
     const badgeW = Math.ceil(textMetrics.width) + 18;
     const badgeH = 22;
-    const badgeX = canvasW - badgeW - 14;
-    const badgeY = canvasH - badgeH - 10;
+    const badgeX = Math.max(8, canvasW - badgeW - 14);
+    const badgeY = Math.max(8, canvasH - badgeH - 10);
 
     drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 5);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
@@ -357,13 +396,24 @@ export default function App() {
 
   const canvasRef = useRef(null);
   const fileInputRef = useRef(null);
+  const noticeTimerRef = useRef(null);
 
   const showNotice = useCallback((msg) => {
     setStatusBanner(msg);
-    window.clearTimeout(window.__snapNoticeTimer);
-    window.__snapNoticeTimer = window.setTimeout(() => {
+    if (noticeTimerRef.current) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
       setStatusBanner('');
     }, 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
   }, []);
 
   // ============================================================================
@@ -408,7 +458,7 @@ export default function App() {
           };
           try {
             localStorage.setItem(PAYMENT_CONFIG.STORAGE_KEY, JSON.stringify(record));
-          } catch (e) {
+          } catch {
             // Ignore storage errors
           }
           setLicenseData(record);
@@ -424,7 +474,7 @@ export default function App() {
             'Invalid license key or activation limit (3 devices) reached. Check your Polar receipt email.'
         );
         return false;
-      } catch (err) {
+      } catch {
         setLicenseError('Network error while verifying license. Please check your connection.');
         return false;
       } finally {
@@ -438,22 +488,30 @@ export default function App() {
     if (!licenseData) return;
     setLicenseLoading(true);
     try {
+      const payload = {
+        key: licenseData.licenseKey,
+        activation_id: licenseData.activationId,
+      };
+      if (PAYMENT_CONFIG.ORGANIZATION_ID) {
+        payload.organization_id = PAYMENT_CONFIG.ORGANIZATION_ID;
+      }
+
       await fetch(PAYMENT_CONFIG.API_DEACTIVATE, {
         method: 'POST',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          key: licenseData.licenseKey,
-          organization_id: PAYMENT_CONFIG.ORGANIZATION_ID,
-          activation_id: licenseData.activationId,
-        }),
+        body: JSON.stringify(payload),
       });
     } catch {
       // Proceed with local cleanup even if offline
     } finally {
-      localStorage.removeItem(PAYMENT_CONFIG.STORAGE_KEY);
+      try {
+        localStorage.removeItem(PAYMENT_CONFIG.STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
       setLicenseData(null);
       setIsPro(false);
       if (exportScale === 4) setExportScale(2);
@@ -465,16 +523,34 @@ export default function App() {
 
   // Verify saved license on initial page load with 72h cache TTL
   useEffect(() => {
+    let active = true;
+
     const verifySavedLicense = async () => {
-      const raw = localStorage.getItem(PAYMENT_CONFIG.STORAGE_KEY);
+      let raw = null;
+      try {
+        raw = localStorage.getItem(PAYMENT_CONFIG.STORAGE_KEY);
+      } catch {
+        return;
+      }
       if (!raw) return;
 
       try {
         const saved = JSON.parse(raw);
+        if (!saved?.licenseKey || !saved?.activationId) return;
+        if (!active) return;
+
         setLicenseData(saved);
         setIsPro(true);
 
-        if (Date.now() - saved.lastChecked < PAYMENT_CONFIG.CACHE_TTL_MS) return;
+        if (Date.now() - (saved.lastChecked || 0) < PAYMENT_CONFIG.CACHE_TTL_MS) return;
+
+        const payload = {
+          key: saved.licenseKey,
+          activation_id: saved.activationId,
+        };
+        if (PAYMENT_CONFIG.ORGANIZATION_ID) {
+          payload.organization_id = PAYMENT_CONFIG.ORGANIZATION_ID;
+        }
 
         const res = await fetch(PAYMENT_CONFIG.API_VALIDATE, {
           method: 'POST',
@@ -482,30 +558,39 @@ export default function App() {
             Accept: 'application/json',
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            key: saved.licenseKey,
-            organization_id: PAYMENT_CONFIG.ORGANIZATION_ID,
-            activation_id: saved.activationId,
-          }),
+          body: JSON.stringify(payload),
         });
 
-        const data = await res.json();
+        const data = await parseJsonSafe(res);
+        if (!active) return;
 
         if (res.ok && data.status === 'granted') {
           const updated = { ...saved, lastChecked: Date.now() };
-          localStorage.setItem(PAYMENT_CONFIG.STORAGE_KEY, JSON.stringify(updated));
+          try {
+            localStorage.setItem(PAYMENT_CONFIG.STORAGE_KEY, JSON.stringify(updated));
+          } catch {
+            // Ignore storage errors
+          }
           setLicenseData(updated);
-        } else {
-          localStorage.removeItem(PAYMENT_CONFIG.STORAGE_KEY);
+        } else if (res.status === 400 || res.status === 404 || res.status === 422) {
+          try {
+            localStorage.removeItem(PAYMENT_CONFIG.STORAGE_KEY);
+          } catch {
+            // Ignore storage errors
+          }
           setLicenseData(null);
           setIsPro(false);
+          setExportScale((prev) => (prev === 4 ? 2 : prev));
         }
-      } catch (e) {
+      } catch {
         // Fail open on temporary offline errors
       }
     };
 
     verifySavedLicense();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const launchCheckout = () => {
@@ -518,11 +603,19 @@ export default function App() {
   // ============================================================================
   const handleImageFile = useCallback(
     (file) => {
-      if (!file || !file.type.startsWith('image/')) return;
+      if (!file || !file.type || !file.type.startsWith('image/')) {
+        if (file) showNotice('Please choose a valid image file.');
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (e) => {
-        setImageSrc(e.target.result);
-        showNotice('Screenshot loaded into canvas.');
+        if (typeof e.target?.result === 'string') {
+          setImageSrc(e.target.result);
+          showNotice('Screenshot loaded into canvas.');
+        }
+      };
+      reader.onerror = () => {
+        showNotice('Could not read that image file. Try another image.');
       };
       reader.readAsDataURL(file);
     },
@@ -536,12 +629,18 @@ export default function App() {
 
   useEffect(() => {
     const handlePaste = (e) => {
+      const activeTag = document.activeElement?.tagName?.toLowerCase();
+      if (activeTag === 'input' || activeTag === 'textarea') return;
+
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const item of items) {
-        if (item.type.startsWith('image/')) {
-          handleImageFile(item.getAsFile());
-          break;
+        if (item.type && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            handleImageFile(blob);
+            break;
+          }
         }
       }
     };
@@ -551,11 +650,11 @@ export default function App() {
 
   const handleDrop = (e) => {
     e.preventDefault();
-    handleImageFile(e.dataTransfer.files?.[0]);
+    handleImageFile(e.dataTransfer?.files?.[0]);
   };
 
   const handleExport = async () => {
-    if (!imageSrc) return;
+    if (!imageSrc || isExporting) return;
 
     if (exportScale === 4 && !isPro) {
       setIsUpgradeModalOpen(true);
@@ -582,7 +681,9 @@ export default function App() {
       const link = document.createElement('a');
       link.download = `snapstudio-${exportScale}x-${Date.now()}.png`;
       link.href = dataUrl;
+      document.body.appendChild(link);
       link.click();
+      document.body.removeChild(link);
       showNotice(`Exported ${exportScale}x PNG successfully!`);
     } catch (err) {
       console.error('Export failed:', err);
@@ -739,6 +840,12 @@ export default function App() {
                   background,
                   padding: `${padding}px`,
                   aspectRatio: aspectRatio === 'auto' ? undefined : aspectRatio,
+                  width:
+                    aspectRatio === 'auto'
+                      ? undefined
+                      : aspectRatio === '1 / 1'
+                        ? 'min(100%, 420px)'
+                        : 'min(100%, 640px)',
                 }}
                 className="relative flex items-center justify-center transition-all duration-150 overflow-hidden select-none max-w-full"
               >
@@ -747,11 +854,11 @@ export default function App() {
                     borderRadius: `${borderRadius}px`,
                     boxShadow: computedShadow,
                   }}
-                  className="overflow-hidden transition-all duration-150 bg-slate-900 max-w-full"
+                  className="overflow-hidden transition-all duration-150 bg-slate-900 max-w-full max-h-full flex flex-col"
                 >
                   {frameStyle !== 'none' && (
                     <div
-                      className={`h-8 px-3.5 flex items-center gap-2 border-b ${
+                      className={`h-8 px-3.5 shrink-0 flex items-center gap-2 border-b ${
                         frameStyle === 'macos-light'
                           ? 'bg-slate-100 border-slate-200'
                           : 'bg-slate-800 border-slate-700/80'
@@ -766,7 +873,7 @@ export default function App() {
                   <img
                     src={imageSrc}
                     alt="Beautified preview"
-                    className="block max-w-full max-h-[58vh] object-contain"
+                    className="block max-w-full max-h-[54vh] object-contain"
                   />
                 </div>
 
@@ -951,6 +1058,12 @@ export default function App() {
         </aside>
       </div>
 
+      {/* Publisher Footer on Main Page */}
+      <footer className="border-t border-slate-800 bg-slate-900/90 px-4 sm:px-6 py-3 text-center text-xs text-slate-400">
+        Published by <span className="text-slate-200 font-medium">Vivitarcolor</span> · © 2026
+        Vivitarcolor. All rights reserved.
+      </footer>
+
       {/* UPGRADE & LICENSE MANAGEMENT MODAL */}
       {isUpgradeModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -1039,6 +1152,11 @@ export default function App() {
                       type="text"
                       value={licenseInput}
                       onChange={(e) => setLicenseInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && licenseInput.trim() && !licenseLoading) {
+                          activateLicenseKey(licenseInput);
+                        }
+                      }}
                       placeholder="SNAP-XXXX-XXXX-XXXX-XXXX"
                       className="flex-1 bg-slate-950 border border-slate-700 focus:border-indigo-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-600 outline-none"
                     />
