@@ -34,8 +34,8 @@ const getEnvVar = (key, fallback = '') => {
 };
 
 const PAYMENT_CONFIG = {
-  ORGANIZATION_ID: getEnvVar('VITE_POLAR_ORG_ID', ''),
-  PRODUCT_ID: getEnvVar('VITE_POLAR_PRODUCT_ID', ''),
+  ORGANIZATION_ID: cad194ad-dc1e-4827-971f-66c9c0a81c3e,
+  PRODUCT_ID: b8c08fc3-46f3-4260-acab-0ecfc38614f3, 
   CHECKOUT_URL: getEnvVar('VITE_POLAR_CHECKOUT_URL', 'https://buy.polar.sh/'),
   STORAGE_KEY: 'snapstudio_polar_license_v1',
   CACHE_TTL_MS: 72 * 60 * 60 * 1000, // Re-validate once every 72 hours
@@ -381,20 +381,24 @@ export default function App() {
       setLicenseError('');
 
       try {
+        const payload = {
+          key: cleanKey,
+          label: `Web-${navigator.platform || 'Browser'}-${Date.now().toString(36)}`,
+        };
+        if (PAYMENT_CONFIG.ORGANIZATION_ID) {
+          payload.organization_id = PAYMENT_CONFIG.ORGANIZATION_ID;
+        }
+
         const res = await fetch(PAYMENT_CONFIG.API_ACTIVATE, {
           method: 'POST',
           headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            key: cleanKey,
-            organization_id: PAYMENT_CONFIG.ORGANIZATION_ID,
-            label: `Web-${navigator.platform || 'Browser'}-${Date.now().toString(36)}`,
-          }),
+          body: JSON.stringify(payload),
         });
 
-        const data = await res.json();
+        const data = await parseJsonSafe(res);
 
         if (res.ok && data.id && data.license_key?.status === 'granted') {
           const record = {
@@ -402,7 +406,11 @@ export default function App() {
             activationId: data.id,
             lastChecked: Date.now(),
           };
-          localStorage.setItem(PAYMENT_CONFIG.STORAGE_KEY, JSON.stringify(record));
+          try {
+            localStorage.setItem(PAYMENT_CONFIG.STORAGE_KEY, JSON.stringify(record));
+          } catch (e) {
+            // Ignore storage errors
+          }
           setLicenseData(record);
           setIsPro(true);
           setIsUpgradeModalOpen(false);
@@ -492,7 +500,7 @@ export default function App() {
           setLicenseData(null);
           setIsPro(false);
         }
-      } catch {
+      } catch (e) {
         // Fail open on temporary offline errors
       }
     };
